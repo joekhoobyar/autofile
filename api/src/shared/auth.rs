@@ -119,7 +119,7 @@ pub fn sign_access(
     jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(secret),
+        &EncodingKey::from_secret(secret)?,
     )
 }
 
@@ -147,7 +147,7 @@ pub fn sign_refresh(
     jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(secret),
+        &EncodingKey::from_secret(secret)?,
     )
 }
 
@@ -175,7 +175,7 @@ pub fn sign_download(
     jsonwebtoken::encode(
         &Header::new(Algorithm::HS256),
         &claims,
-        &EncodingKey::from_secret(secret),
+        &EncodingKey::from_secret(secret)?,
     )
 }
 
@@ -188,7 +188,7 @@ pub fn verify_access(
     v.set_audience(&[AUD]);
     v.validate_exp = true;
 
-    let data = jsonwebtoken::decode::<AccessClaims>(token, &DecodingKey::from_secret(secret), &v)?;
+    let data = jsonwebtoken::decode::<AccessClaims>(token, &DecodingKey::from_secret(secret)?, &v)?;
     if data.claims.typ != "access" {
         return Err(jsonwebtoken::errors::Error::from(
             jsonwebtoken::errors::ErrorKind::InvalidToken,
@@ -206,7 +206,8 @@ pub fn verify_refresh(
     v.set_audience(&[AUD]);
     v.validate_exp = true;
 
-    let data = jsonwebtoken::decode::<RefreshClaims>(token, &DecodingKey::from_secret(secret), &v)?;
+    let data =
+        jsonwebtoken::decode::<RefreshClaims>(token, &DecodingKey::from_secret(secret)?, &v)?;
     if data.claims.typ != "refresh" {
         return Err(jsonwebtoken::errors::Error::from(
             jsonwebtoken::errors::ErrorKind::InvalidToken,
@@ -225,7 +226,7 @@ pub fn verify_download(
     v.validate_exp = true;
 
     let data =
-        jsonwebtoken::decode::<DownloadClaims>(token, &DecodingKey::from_secret(secret), &v)?;
+        jsonwebtoken::decode::<DownloadClaims>(token, &DecodingKey::from_secret(secret)?, &v)?;
     if data.claims.typ != "download" {
         return Err(jsonwebtoken::errors::Error::from(
             jsonwebtoken::errors::ErrorKind::InvalidToken,
