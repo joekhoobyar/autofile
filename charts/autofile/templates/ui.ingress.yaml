@@ -16,6 +16,13 @@ spec:
   {{- if .Values.ingress.tls }}
   tls:
     {{- toYaml .Values.ingress.tls | nindent 4 }}
+  {{- else if not .Values.ingress.disableTls }}
+  tls:
+    {{- range .Values.ingress.hosts }}
+    - hosts:
+        - {{ .host | quote }}
+      secretName: tls-ingress-{{ include "autofile.ui.fullname" $ }}
+    {{- end }}
   {{- end }}
   rules:
     {{- range .Values.ingress.hosts }}
