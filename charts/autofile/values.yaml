@@ -131,6 +131,7 @@ ingress:
   hosts:
     - host: chart-example.local
   tls: []
+  disableTls: false
 
 nodeSelector: {}
 tolerations: []
