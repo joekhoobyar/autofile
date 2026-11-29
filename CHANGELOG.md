@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Upgraded rustfs and valkey helm chart dependencies
 - Add default TLS settings for ingress
+- Upgraded various API dependencies
+- Upgraded various UI dependencies
 
 ## [0.6.8] - 2026-11-21
 
