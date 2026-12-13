@@ -1045,15 +1045,30 @@ pub(crate) fn truncate_process_stream(stream: &str) -> String {
 
 #[async_trait::async_trait]
 trait ProcessRunner {
-    async fn run(&self, program: &str, args: &[String]) -> std::io::Result<ProcessCommandOutput>;
+    async fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        working_dir: Option<&Path>,
+    ) -> std::io::Result<ProcessCommandOutput>;
 }
 
 struct TokioProcessRunner;
 
 #[async_trait::async_trait]
 impl ProcessRunner for TokioProcessRunner {
-    async fn run(&self, program: &str, args: &[String]) -> std::io::Result<ProcessCommandOutput> {
-        let output = sanitized_command(program).args(args).output().await?;
+    async fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        working_dir: Option<&Path>,
+    ) -> std::io::Result<ProcessCommandOutput> {
+        let mut command = sanitized_command(program);
+        command.args(args);
+        if let Some(dir) = working_dir {
+            command.current_dir(dir);
+        }
+        let output = command.output().await?;
 
         Ok(ProcessCommandOutput {
             success: output.status.success(),
@@ -1069,8 +1084,9 @@ async fn run_process<R: ProcessRunner + ?Sized>(
     program: &str,
     args: &[String],
     tool_name: &str,
+    working_dir: Option<&Path>,
 ) -> JobResult<()> {
-    let output = runner.run(program, args).await?;
+    let output = runner.run(program, args, working_dir).await?;
     if !output.success {
         // NB: several tools (notably `soffice`) report conversion progress and
         // errors on stdout rather than stderr, so both streams are included.
@@ -1496,19 +1512,7 @@ async fn convert_plaintext_to_pdf_with_runner<R: ProcessRunner + ?Sized>(
     text_file: &str,
     runner: &R,
 ) -> JobResult<String> {
-    let pdf_file = format!("{}.pdf", text_file);
-
-    let args = vec![
-        "-f".to_string(),
-        "markdown".to_string(),
-        text_file.to_string(),
-        "-o".to_string(),
-        pdf_file.clone(),
-        PANDOC_PDF_ENGINE.to_string(),
-    ];
-    run_process(runner, "pandoc", &args, "pandoc").await?;
-
-    Ok(pdf_file)
+    convert_with_pandoc(text_file, "markdown", runner).await
 }
 
 /**
@@ -1573,19 +1577,7 @@ async fn convert_csv_to_pdf_with_runner<R: ProcessRunner + ?Sized>(
     csv_file: &str,
     runner: &R,
 ) -> JobResult<String> {
-    let pdf_file = format!("{}.pdf", csv_file);
-
-    let args = vec![
-        "-f".to_string(),
-        "csv".to_string(),
-        csv_file.to_string(),
-        "-o".to_string(),
-        pdf_file.clone(),
-        PANDOC_PDF_ENGINE.to_string(),
-    ];
-    run_process(runner, "pandoc", &args, "pandoc").await?;
-
-    Ok(pdf_file)
+    convert_with_pandoc(csv_file, "csv", runner).await
 }
 
 /**
@@ -1711,7 +1703,7 @@ async fn convert_office_document_to_pdf_with_runner<R: ProcessRunner + ?Sized>(
             soffice_input.to_string_lossy().to_string(),
         ];
 
-        run_process(runner, "soffice", &args, "soffice").await?;
+        run_process(runner, "soffice", &args, "soffice", None).await?;
 
         let output_stem = soffice_input.file_stem().ok_or_else(|| {
             std::io::Error::new(
@@ -1760,19 +1752,7 @@ async fn convert_tsv_to_pdf_with_runner<R: ProcessRunner + ?Sized>(
     tsv_file: &str,
     runner: &R,
 ) -> JobResult<String> {
-    let pdf_file = format!("{}.pdf", tsv_file);
-
-    let args = vec![
-        "-f".to_string(),
-        "tsv".to_string(),
-        tsv_file.to_string(),
-        "-o".to_string(),
-        pdf_file.clone(),
-        PANDOC_PDF_ENGINE.to_string(),
-    ];
-    run_process(runner, "pandoc", &args, "pandoc").await?;
-
-    Ok(pdf_file)
+    convert_with_pandoc(tsv_file, "tsv", runner).await
 }
 
 /**
@@ -1815,7 +1795,7 @@ async fn convert_html_to_pdf_with_runner<R: ProcessRunner + ?Sized>(
     let pdf_file = format!("{}.pdf", html_file);
 
     let args = vec![html_file.to_string(), pdf_file.clone()];
-    run_process(runner, "weasyprint", &args, "weasyprint").await?;
+    run_process(runner, "weasyprint", &args, "weasyprint", None).await?;
 
     Ok(pdf_file)
 }
@@ -1832,19 +1812,41 @@ async fn convert_markdown_to_pdf_with_runner<R: ProcessRunner + ?Sized>(
     markdown_file: &str,
     runner: &R,
 ) -> JobResult<String> {
-    let pdf_file = format!("{}.pdf", markdown_file);
+    convert_with_pandoc(markdown_file, "markdown", runner).await
+}
+
+async fn convert_with_pandoc<R: ProcessRunner + ?Sized>(
+    source_file: &str,
+    input_format: &str,
+    runner: &R,
+) -> JobResult<String> {
+    // Pandoc's WeasyPrint backend writes intermediate files in `.` even when
+    // TMPDIR is set. Use the job's writable staging directory for that scratch.
+    let input_path = std::path::absolute(source_file)?;
+    let working_dir = input_path.parent().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Pandoc input has no parent directory",
+        )
+    })?;
+    let input = input_path.to_str().ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "Pandoc input path is not UTF-8",
+        )
+    })?;
 
     let args = vec![
         "-f".to_string(),
-        "markdown".to_string(),
-        markdown_file.to_string(),
+        input_format.to_string(),
+        input.to_string(),
         "-o".to_string(),
-        pdf_file.clone(),
+        format!("{input}.pdf"),
         PANDOC_PDF_ENGINE.to_string(),
     ];
-    run_process(runner, "pandoc", &args, "pandoc").await?;
+    run_process(runner, "pandoc", &args, "pandoc", Some(working_dir)).await?;
 
-    Ok(pdf_file)
+    Ok(format!("{source_file}.pdf"))
 }
 
 /**
@@ -2211,7 +2213,7 @@ async fn extract_pdf_page_text_with_runner<R: ProcessRunner + ?Sized>(
         file,
         output_path.to_string_lossy().to_string(),
     ];
-    run_process(runner, "pdftotext", &args, "pdftotext").await?;
+    run_process(runner, "pdftotext", &args, "pdftotext", None).await?;
 
     let text = read_string_and_remove_file(&output_path).await?;
     Ok(text)
@@ -2329,7 +2331,7 @@ async fn extract_page_ocr_with_runner<R: ProcessRunner + ?Sized>(
         image_path.to_string_lossy().to_string(),
         output_base.to_string_lossy().to_string(),
     ];
-    run_process(runner, "tesseract", &args, "tesseract").await?;
+    run_process(runner, "tesseract", &args, "tesseract", None).await?;
 
     let text = read_string_and_remove_file(&output_path).await?;
     Ok(text)
@@ -2433,9 +2435,11 @@ mod tests {
         },
     }
 
+    type ProcessCall = (String, Vec<String>, Option<PathBuf>);
+
     struct FakeProcessRunner {
         mode: FakeRunnerMode,
-        calls: Mutex<Vec<(String, Vec<String>)>>,
+        calls: Mutex<Vec<ProcessCall>>,
     }
 
     impl FakeProcessRunner {
@@ -2446,7 +2450,7 @@ mod tests {
             }
         }
 
-        fn calls(&self) -> Vec<(String, Vec<String>)> {
+        fn calls(&self) -> Vec<ProcessCall> {
             self.calls.lock().expect("calls lock poisoned").clone()
         }
     }
@@ -2457,11 +2461,13 @@ mod tests {
             &self,
             program: &str,
             args: &[String],
+            working_dir: Option<&Path>,
         ) -> std::io::Result<ProcessCommandOutput> {
-            self.calls
-                .lock()
-                .expect("calls lock poisoned")
-                .push((program.to_string(), args.to_vec()));
+            self.calls.lock().expect("calls lock poisoned").push((
+                program.to_string(),
+                args.to_vec(),
+                working_dir.map(Path::to_path_buf),
+            ));
 
             match &self.mode {
                 FakeRunnerMode::SuccessCreatesOutput => {
@@ -2526,11 +2532,13 @@ mod tests {
         runner: &FakeProcessRunner,
         expected_program: &str,
         expected_args: &[&str],
+        expected_working_dir: Option<&Path>,
     ) {
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
-        let (program, args) = &calls[0];
+        let (program, args, working_dir) = &calls[0];
         assert_eq!(program, expected_program);
+        assert_eq!(working_dir.as_deref(), expected_working_dir);
         let expected: Vec<String> = expected_args.iter().map(|s| s.to_string()).collect();
         assert_eq!(*args, expected);
     }
@@ -2775,6 +2783,7 @@ mod tests {
                 "/tmp/input.txt.pdf",
                 "--pdf-engine=weasyprint",
             ],
+            Some(Path::new("/tmp")),
         );
     }
 
@@ -2782,10 +2791,10 @@ mod tests {
     async fn markdown_conversion_builds_expected_pandoc_command() {
         let runner = FakeProcessRunner::new(FakeRunnerMode::SuccessNoOutput);
 
-        let pdf = convert_markdown_to_pdf_with_runner("/tmp/input.md", &runner)
+        let pdf = convert_markdown_to_pdf_with_runner("/tmp/job-staging/staged-file", &runner)
             .await
             .expect("conversion should succeed");
-        assert_eq!(pdf, "/tmp/input.md.pdf");
+        assert_eq!(pdf, "/tmp/job-staging/staged-file.pdf");
 
         assert_single_process_call(
             &runner,
@@ -2793,11 +2802,12 @@ mod tests {
             &[
                 "-f",
                 "markdown",
-                "/tmp/input.md",
+                "/tmp/job-staging/staged-file",
                 "-o",
-                "/tmp/input.md.pdf",
+                "/tmp/job-staging/staged-file.pdf",
                 "--pdf-engine=weasyprint",
             ],
+            Some(Path::new("/tmp/job-staging")),
         );
     }
 
@@ -2821,6 +2831,7 @@ mod tests {
                 "/tmp/input.csv.pdf",
                 "--pdf-engine=weasyprint",
             ],
+            Some(Path::new("/tmp")),
         );
     }
 
@@ -2844,6 +2855,32 @@ mod tests {
                 "/tmp/input.tsv.pdf",
                 "--pdf-engine=weasyprint",
             ],
+            Some(Path::new("/tmp")),
+        );
+    }
+
+    #[tokio::test]
+    async fn pandoc_resolves_relative_paths_before_changing_working_directory() {
+        let runner = FakeProcessRunner::new(FakeRunnerMode::SuccessNoOutput);
+        let staging_dir = std::env::current_dir().unwrap().join("job staging");
+
+        let pdf = convert_markdown_to_pdf_with_runner("job staging/staged-file", &runner)
+            .await
+            .expect("conversion should succeed");
+
+        assert_eq!(pdf, "job staging/staged-file.pdf");
+        assert_single_process_call(
+            &runner,
+            "pandoc",
+            &[
+                "-f",
+                "markdown",
+                staging_dir.join("staged-file").to_str().unwrap(),
+                "-o",
+                staging_dir.join("staged-file.pdf").to_str().unwrap(),
+                "--pdf-engine=weasyprint",
+            ],
+            Some(&staging_dir),
         );
     }
 
@@ -2860,6 +2897,7 @@ mod tests {
             &runner,
             "weasyprint",
             &["/tmp/input.html", "/tmp/input.html.pdf"],
+            None,
         );
     }
 
@@ -2918,7 +2956,7 @@ mod tests {
 
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
-        let (program, args) = &calls[0];
+        let (program, args, _) = &calls[0];
         assert_eq!(program, "soffice");
         assert!(
             args[0].starts_with("-env:UserInstallation=file://"),
@@ -3062,6 +3100,7 @@ mod tests {
                 "/tmp/source.pdf",
                 test_dir.join("page-7-text.txt").to_string_lossy().as_ref(),
             ],
+            None,
         );
         assert!(
             !tokio::fs::try_exists(test_dir.join("page-7-text.txt"))
@@ -3095,7 +3134,7 @@ mod tests {
         assert_eq!(text, "ocr text");
         let calls = runner.calls();
         assert_eq!(calls.len(), 1);
-        let (program, args) = &calls[0];
+        let (program, args, _) = &calls[0];
         assert_eq!(program, "tesseract");
         assert_eq!(args.len(), 2);
         assert_eq!(args[0], image_path.to_string_lossy());
