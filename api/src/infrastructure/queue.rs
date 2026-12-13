@@ -5,6 +5,7 @@ use apalis::layers::retry::RetryPolicy;
 use apalis::prelude::*;
 use apalis_redis::{Config, RedisStorage};
 use redis::AsyncCommands;
+use tokio::sync::watch;
 use tokio::time::{Duration, sleep, timeout};
 
 use crate::application::jobs::{
@@ -34,22 +35,13 @@ pub async fn create_storages(redis_url: &str) -> QueueStorages {
     }
 }
 
-pub fn build_monitor(app_state: Arc<AppState>) -> Monitor {
-    // Spawn apalis workers (in-process).
-    // Worker names must be unique per boot: apalis-redis rejects registering a
-    // worker name that is still marked active in Redis (keep-alive threshold),
-    // so reusing fixed names makes workers exit immediately on quick restarts
-    // and also prevents running workers on multiple API replicas.
-    let worker_id = format!("{:08x}", rand::random::<u32>());
-    let fast_worker_name = format!("fast-job-worker-{worker_id}");
-    let medium_worker_name = format!("medium-job-worker-{worker_id}");
-    let slow_worker_name = format!("slow-job-worker-{worker_id}");
-
-    Monitor::new()
-        .register({
+pub async fn run_workers(app_state: Arc<AppState>, shutdown: watch::Receiver<bool>) {
+    // A monitor waits for all its workers to exit. Isolate each queue so one
+    // failed poller can restart while the other queues keep processing jobs.
+    tokio::join!(
+        supervise("fast", shutdown.clone(), |fast_worker_name| {
             let app_state = app_state.clone();
-            let fast_worker_name = fast_worker_name.clone();
-            move |_| {
+            Monitor::new().register(move |_| {
                 // One or more workers pulling from Redis
                 WorkerBuilder::new(fast_worker_name.clone())
                     .backend(
@@ -65,12 +57,11 @@ pub fn build_monitor(app_state: Arc<AppState>) -> Monitor {
                     .enable_tracing()
                     .data(app_state.clone())
                     .build(handle_fast_job)
-            }
-        })
-        .register({
+            })
+        }),
+        supervise("medium", shutdown.clone(), |medium_worker_name| {
             let app_state = app_state.clone();
-            let medium_worker_name = medium_worker_name.clone();
-            move |_| {
+            Monitor::new().register(move |_| {
                 WorkerBuilder::new(medium_worker_name.clone())
                     .backend(
                         app_state
@@ -85,12 +76,11 @@ pub fn build_monitor(app_state: Arc<AppState>) -> Monitor {
                     .enable_tracing()
                     .data(app_state.clone())
                     .build(handle_medium_job)
-            }
-        })
-        .register({
+            })
+        }),
+        supervise("slow", shutdown, |slow_worker_name| {
             let app_state = app_state.clone();
-            let slow_worker_name = slow_worker_name.clone();
-            move |_| {
+            Monitor::new().register(move |_| {
                 WorkerBuilder::new(slow_worker_name.clone())
                     .backend(
                         app_state
@@ -105,17 +95,43 @@ pub fn build_monitor(app_state: Arc<AppState>) -> Monitor {
                     .enable_tracing()
                     .data(app_state.clone())
                     .build(handle_slow_job)
-            }
-        })
-        .on_event(|_, e| {
-            if matches!(e, Event::HeartBeat) {
-                tracing::debug!("{e}");
-            } else {
-                tracing::info!("{e}");
-            }
-        })
-    // Wait 5 seconds after shutdown is triggered to allow any incomplete jobs to complete
-    // .shutdown_timeout(Duration::from_secs(5))
+            })
+        }),
+    );
+}
+
+async fn supervise(
+    queue: &str,
+    mut shutdown: watch::Receiver<bool>,
+    build: impl Fn(String) -> Monitor,
+) {
+    while !*shutdown.borrow() {
+        // Redis may still consider the previous registration active.
+        let name = format!("{queue}-job-worker-{:08x}", rand::random::<u32>());
+        let mut signal = shutdown.clone();
+        let result = build(name.clone())
+            .on_event(|worker, e| match e {
+                Event::HeartBeat => tracing::debug!(worker = %worker.name(), "{e}"),
+                Event::Error(_) => tracing::error!(worker = %worker.name(), "{e}"),
+                _ => tracing::info!(worker = %worker.name(), "{e}"),
+            })
+            // In Apalis 1.4, without a terminator run_with_signal waits for
+            // the signal even after failure. Race it but allow unlimited drain.
+            .with_terminator(std::future::pending())
+            .run_with_signal(async move {
+                let _ = signal.changed().await;
+                Ok(())
+            })
+            .await;
+        if *shutdown.borrow() || shutdown.has_changed().is_err() {
+            return;
+        }
+        tracing::error!(queue, worker = %name, ?result, "Queue worker exited; restarting in 5 seconds");
+        tokio::select! {
+            _ = shutdown.changed() => return,
+            _ = sleep(Duration::from_secs(5)) => {}
+        }
+    }
 }
 
 async fn check_redis(redis_url: &str) -> anyhow::Result<()> {
@@ -160,5 +176,54 @@ async fn create_redis_connection_with_retry(redis_url: &str) -> apalis_redis::Co
 
         sleep(Duration::from_secs(5)).await;
         attempt += 1;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use testcontainers::runners::AsyncRunner;
+    use testcontainers_modules::valkey::{VALKEY_PORT, Valkey};
+    use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+    #[tokio::test]
+    async fn processes_jobs_after_a_redis_poll_error() {
+        let server = Valkey::default().start().await.unwrap();
+        let port = server.get_host_port_ipv4(VALKEY_PORT).await.unwrap();
+        let mut conn = apalis_redis::connect(format!("redis://127.0.0.1:{port}"))
+            .await
+            .unwrap();
+        let config = Config::default().queue("test");
+        let mut jobs = RedisStorage::<u32>::new(conn.clone()).with_config(config.clone());
+        let backend = jobs.clone();
+        let (stop, shutdown) = watch::channel(false);
+        let (tx, mut rx) = unbounded_channel::<u32>();
+        let worker = tokio::spawn(supervise("test", shutdown, move |name| {
+            let backend = backend.clone();
+            let tx = tx.clone();
+            Monitor::new().register(move |_| {
+                WorkerBuilder::new(name.clone())
+                    .backend(backend.clone().poll_with_interval(WORKER_POLL_INTERVAL))
+                    .data(tx.clone())
+                    .build(async |n: u32, tx: Data<UnboundedSender<u32>>| {
+                        tx.send(n).unwrap();
+                    })
+            })
+        }));
+        let deadline = Duration::from_secs(10);
+        jobs.push(1).await.unwrap();
+        assert_eq!(timeout(deadline, rx.recv()).await.unwrap(), Some(1));
+
+        // Force WRONGTYPE on the next fetch from this isolated, empty queue.
+        conn.set_ex::<_, _, ()>(config.active_jobs_list(), "invalid", 2)
+            .await
+            .unwrap();
+        sleep(Duration::from_secs(3)).await;
+        jobs.push(2).await.unwrap();
+        assert_eq!(timeout(deadline, rx.recv()).await.unwrap(), Some(2));
+        let registrations: usize = conn.zcard(config.workers_set()).await.unwrap();
+        assert_eq!(registrations, 2);
+        stop.send(true).unwrap();
+        timeout(deadline, worker).await.unwrap().unwrap();
     }
 }

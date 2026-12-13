@@ -26,8 +26,18 @@ If post-upload enqueueing fails after a clean scan, the file is reset to `scan_e
 
 ## Operations
 
-If document processing appears stuck, check:
+If a worker exits unexpectedly, the API logs `Queue worker exited` with the queue, worker name, and result, then starts a replacement after five seconds. This is separate from retries of individual jobs.
 
-- The API logs.
+If processing stalls, capture the API logs and check the queue before restarting. API readiness checks PostgreSQL only. Run these read-only commands against the same Valkey database as the API, substituting `medium` or `slow` as needed:
+
+```text
+LLEN autofile-fast:active
+ZRANGE autofile-fast:workers 0 -1 WITHSCORES
+```
+
+Compare samples a minute apart. A growing backlog with no advancing worker heartbeat scores suggests workers have stopped or lost connectivity. If scores advance, check for long-running jobs and downstream failures.
+
+Also check:
+
 - Valkey connectivity.
 - S3 bucket access.

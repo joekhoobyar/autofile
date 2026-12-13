@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio::time::{Duration, sleep};
 
 use autofile_api::application::malware_scanning::build_malware_scanner;
-use autofile_api::infrastructure::queue::{build_monitor, create_storages};
+use autofile_api::infrastructure::queue::{create_storages, run_workers};
 use autofile_api::run_migrations;
 use autofile_api::shared::app_state::AppState;
 use autofile_api::shared::config::{malware_scanner_config_from_env, max_upload_bytes_from_env};
@@ -119,26 +119,12 @@ async fn main() {
     });
 
     // Configure background worker monitor and shutdown signal.
-    let worker_monitor = build_monitor(app_state.clone());
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     tokio::spawn(async move {
         shutdown_signal().await;
         let _ = shutdown_tx.send(true);
     });
-    let worker_shutdown_rx = shutdown_rx.clone();
-    let worker_handle = tokio::spawn(async move {
-        let mut shutdown_rx = worker_shutdown_rx;
-
-        worker_monitor
-            .run_with_signal(async move {
-                let _ = shutdown_rx.changed().await;
-                Ok(())
-            })
-            .await
-            .expect("Background worker failed");
-
-        tracing::info!("Workers have been shut down");
-    });
+    let worker_handle = tokio::spawn(run_workers(app_state.clone(), shutdown_rx.clone()));
 
     // Configure CORS
     use axum::http::header;
