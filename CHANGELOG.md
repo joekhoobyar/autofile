@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Automatically restart background queue workers after unexpected Redis or Valkey polling failures.
+- Added queue worker failure logging and troubleshooting guidance.
+- Upgraded various API dependencies
+- Upgraded various UI dependencies
+
 ## [0.6.9] - 2026-11-29
 
 ### Changed
