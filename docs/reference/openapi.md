@@ -25,7 +25,8 @@ The interactive reference below is rendered from the `openapi.json` asset attach
   }
 </style>
 <div id="redoc-container"></div>
-<script src="https://cdn.redoc.ly/redoc/latest/bundles/redoc.standalone.js"></script>
+<!-- Pin a classic-script bundle that exposes the Redoc global used below. -->
+<script src="https://cdn.jsdelivr.net/npm/redoc@2.5.4/bundles/redoc.standalone.js"></script>
 <script>
   Redoc.init(
     '../../assets/openapi/openapi.json',
