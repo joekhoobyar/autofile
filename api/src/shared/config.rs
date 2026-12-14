@@ -14,6 +14,7 @@ pub const DEFAULT_MAX_UPLOAD_SIZE_MB: u64 = 100;
 pub const MAX_UPLOAD_MULTIPART_OVERHEAD_BYTES: usize = 2 * 1024 * 1024;
 
 const BYTES_PER_MB: u64 = 1024 * 1024;
+const DEFAULT_REDIS_RESPONSE_TIMEOUT_MS: u64 = 2000;
 const DEFAULT_CLAMAV_HOST: &str = "clamav";
 const DEFAULT_CLAMAV_PORT: u16 = 3310;
 const DEFAULT_CLAMAV_CONNECT_TIMEOUT_SECONDS: u64 = 5;
@@ -93,6 +94,19 @@ pub fn malware_scanner_config_from_env() -> MalwareScannerConfig {
         Ok(config) => config,
         Err(err) => panic!("{err}"),
     }
+}
+
+pub fn redis_response_timeout_from_env() -> std::time::Duration {
+    parse_redis_response_timeout(EnvVarSource).unwrap_or_else(|err| panic!("{err}"))
+}
+
+fn parse_redis_response_timeout(vars: impl VarSource) -> Result<std::time::Duration, String> {
+    parse_u64_var(
+        &vars,
+        "REDIS_RESPONSE_TIMEOUT_MS",
+        DEFAULT_REDIS_RESPONSE_TIMEOUT_MS,
+    )
+    .map(std::time::Duration::from_millis)
 }
 
 pub trait VarSource {
@@ -213,6 +227,20 @@ mod tests {
     impl VarSource for TestVars {
         fn var(&self, key: &str) -> Option<String> {
             self.0.get(key).map(|value| value.to_string())
+        }
+    }
+
+    #[test]
+    fn redis_response_timeout_defaults_and_validates_milliseconds() {
+        let key = "REDIS_RESPONSE_TIMEOUT_MS";
+        let parse = |raw| parse_redis_response_timeout(TestVars(HashMap::from([(key, raw)])));
+        assert_eq!(
+            parse_redis_response_timeout(TestVars(HashMap::new())).unwrap(),
+            std::time::Duration::from_secs(2)
+        );
+        assert_eq!(parse("500").unwrap(), std::time::Duration::from_millis(500));
+        for invalid in ["0", "-1", "1.5", "2s", "18446744073709551616"] {
+            assert!(parse(invalid).unwrap_err().contains(key));
         }
     }
 

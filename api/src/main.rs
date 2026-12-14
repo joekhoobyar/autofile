@@ -21,7 +21,9 @@ use autofile_api::application::malware_scanning::build_malware_scanner;
 use autofile_api::infrastructure::queue::{create_storages, run_workers};
 use autofile_api::run_migrations;
 use autofile_api::shared::app_state::AppState;
-use autofile_api::shared::config::{malware_scanner_config_from_env, max_upload_bytes_from_env};
+use autofile_api::shared::config::{
+    malware_scanner_config_from_env, max_upload_bytes_from_env, redis_response_timeout_from_env,
+};
 use autofile_api::shared::errors::ApiError;
 use autofile_api::shared::extractors::DbConn;
 use autofile_api::shared::openapi::build_openapi_router;
@@ -55,9 +57,8 @@ async fn main() {
         .into_bytes();
 
     // Redis storage (queue) for background jobs.
-    let redis_url = std::env::var("REDIS_URL")
-        .unwrap_or_else(|_| "redis://127.0.0.1:6379/?connect_timeout=2&timeout=2".to_string());
-    let storages = create_storages(&redis_url).await;
+    let redis_url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379/".into());
+    let storages = create_storages(&redis_url, redis_response_timeout_from_env()).await;
 
     // Get database URL from environment
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");

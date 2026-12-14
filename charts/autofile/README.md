@@ -291,6 +291,16 @@ valkey:
 
 `api.extraEnv` is appended to the API container's environment as standard Kubernetes env entries.
 
+The API waits up to 2000 ms for Valkey command responses by default. To set a
+different deadline, add `REDIS_RESPONSE_TIMEOUT_MS` to `api.extraEnv`:
+
+```yaml
+api:
+  extraEnv:
+    - name: REDIS_RESPONSE_TIMEOUT_MS
+      value: "3000"
+```
+
 ```yaml
 api:
   extraEnv:

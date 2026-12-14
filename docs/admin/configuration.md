@@ -7,7 +7,8 @@ The API is configured with environment variables.
 | `APP_MODE` | No | unset | Application mode. Docker Compose sets `development`. |
 | `BIND_ADDR` | No | `0.0.0.0:8000` | API bind address. |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection string. |
-| `REDIS_URL` | No | `redis://127.0.0.1:6379/?connect_timeout=2&timeout=2` | Redis connection string for background jobs. |
+| `REDIS_URL` | No | `redis://127.0.0.1:6379/` | Redis connection string for background jobs. |
+| `REDIS_RESPONSE_TIMEOUT_MS` | No | `2000` | Valkey command-response timeout in milliseconds for all background job queues. Must be a positive integer. Requires an API restart. |
 | `AWS_ENDPOINT_URL_S3` | No | AWS default | S3 endpoint override. Required for RustFS. |
 | `AWS_ACCESS_KEY_ID` | Yes for RustFS/local | none | S3 access key. |
 | `AWS_SECRET_ACCESS_KEY` | Yes for RustFS/local | none | S3 secret key. |
@@ -26,6 +27,13 @@ The API is configured with environment variables.
 | `XDG_CACHE_HOME` | No | `~/.cache` | Cache directory for tool caches (fontconfig/Pango). Docker Compose and the Helm chart set `/tmp/.cache` so caches stay on ephemeral scratch. |
 | `MAGICK_TMPDIR` | No | `TMPDIR` | ImageMagick pixel-cache directory. Docker Compose and the Helm chart set `/tmp`. |
 | `RUST_LOG` | No | Rust tracing default: `error` | Logging filter. Possible values: `error`, `warn`, `info`, `debug`, `trace`, `off` |
+
+## Valkey response timeout
+
+The API waits up to two seconds by default for Valkey command responses. Set
+`REDIS_RESPONSE_TIMEOUT_MS` to adjust that deadline for your deployment. The
+setting does not affect connection establishment. The Redis client does not use
+`timeout` or `connect_timeout` query parameters in `REDIS_URL`.
 
 ## Virus Scanning
 

@@ -99,7 +99,8 @@ The API is configured with environment variables.
 | `APP_MODE` | No | unset | Application mode. Compose sets `development`. |
 | `BIND_ADDR` | No | `0.0.0.0:8000` | API bind address. |
 | `DATABASE_URL` | Yes | none | PostgreSQL connection string. |
-| `REDIS_URL` | No | `redis://127.0.0.1:6379/?connect_timeout=2&timeout=2` | Redis connection string for background jobs. |
+| `REDIS_URL` | No | `redis://127.0.0.1:6379/` | Redis connection string for background jobs. |
+| `REDIS_RESPONSE_TIMEOUT_MS` | No | `2000` | Valkey command-response timeout in milliseconds for all background job queues. Must be a positive integer. Requires an API restart. |
 | `AWS_ENDPOINT_URL_S3` | No | AWS default | S3 endpoint override. Required for RustFS. |
 | `AWS_ACCESS_KEY_ID` | Yes for RustFS/local | none | S3 access key. |
 | `AWS_SECRET_ACCESS_KEY` | Yes for RustFS/local | none | S3 secret key. |

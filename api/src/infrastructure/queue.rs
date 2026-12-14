@@ -5,8 +5,9 @@ use apalis::layers::retry::RetryPolicy;
 use apalis::prelude::*;
 use apalis_redis::{Config, RedisStorage};
 use redis::AsyncCommands;
+use redis::aio::{ConnectionManager, ConnectionManagerConfig};
 use tokio::sync::watch;
-use tokio::time::{Duration, sleep, timeout};
+use tokio::time::{Duration, sleep};
 
 use crate::application::jobs::{
     FastJob, MediumJob, SlowJob, handle_fast_job, handle_medium_job, handle_slow_job,
@@ -21,8 +22,8 @@ pub struct QueueStorages {
 
 const WORKER_POLL_INTERVAL: Duration = Duration::from_millis(500);
 
-pub async fn create_storages(redis_url: &str) -> QueueStorages {
-    let redis_conn = create_redis_connection_with_retry(redis_url).await;
+pub async fn create_storages(redis_url: &str, response_timeout: Duration) -> QueueStorages {
+    let redis_conn = create_redis_connection_with_retry(redis_url, response_timeout).await;
 
     QueueStorages {
         fast: RedisStorage::new(redis_conn.clone())
@@ -134,37 +135,33 @@ async fn supervise(
     }
 }
 
-async fn check_redis(redis_url: &str) -> anyhow::Result<()> {
+async fn connect_redis(
+    redis_url: &str,
+    response_timeout: Duration,
+) -> redis::RedisResult<ConnectionManager> {
     let client = redis::Client::open(redis_url)?;
-    let mut conn = timeout(
-        Duration::from_secs(3),
-        client.get_multiplexed_async_connection(),
-    )
-    .await??;
-
-    timeout(Duration::from_secs(3), conn.ping::<String>()).await??;
-
-    Ok(())
+    let config = ConnectionManagerConfig::new().set_response_timeout(Some(response_timeout));
+    let mut conn = client.get_connection_manager_with_config(config).await?;
+    conn.ping::<String>().await?;
+    Ok(conn)
 }
 
-async fn create_redis_connection_with_retry(redis_url: &str) -> apalis_redis::ConnectionManager {
+async fn create_redis_connection_with_retry(
+    redis_url: &str,
+    response_timeout: Duration,
+) -> ConnectionManager {
     let mut attempt = 1;
 
     loop {
-        match check_redis(redis_url).await {
-            Ok(()) => match apalis_redis::connect(redis_url.to_string()).await {
-                Ok(conn) => {
-                    tracing::info!(attempts = attempt, "Redis connection created");
-                    return conn;
-                }
-                Err(err) => {
-                    tracing::warn!(
-                        attempt,
-                        error = %err,
-                        "Redis connection unavailable; retrying in 5 seconds"
-                    );
-                }
-            },
+        match connect_redis(redis_url, response_timeout).await {
+            Ok(conn) => {
+                tracing::info!(
+                    attempts = attempt,
+                    ?response_timeout,
+                    "Redis connection created"
+                );
+                return conn;
+            }
             Err(err) => {
                 tracing::warn!(
                     attempt,
@@ -185,6 +182,45 @@ mod tests {
     use testcontainers::runners::AsyncRunner;
     use testcontainers_modules::valkey::{VALKEY_PORT, Valkey};
     use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+    use tokio::time::timeout;
+
+    #[tokio::test]
+    async fn valkey_commands_respect_the_configured_response_timeout() {
+        let server = Valkey::default().start().await.unwrap();
+        let port = server.get_host_port_ipv4(VALKEY_PORT).await.unwrap();
+        let url = format!("redis://127.0.0.1:{port}");
+        let mut short = connect_redis(&url, Duration::from_millis(500))
+            .await
+            .unwrap();
+        let mut long = connect_redis(&url, Duration::from_secs(2)).await.unwrap();
+        let mut admin = redis::Client::open(url)
+            .unwrap()
+            .get_multiplexed_async_connection()
+            .await
+            .unwrap();
+
+        // Pause this isolated instance, then exercise both deadlines concurrently.
+        redis::cmd("CLIENT")
+            .arg("PAUSE")
+            .arg(1250)
+            .arg("ALL")
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+        let (short_result, long_result) =
+            tokio::join!(short.ping::<String>(), long.ping::<String>());
+        assert!(short_result.unwrap_err().is_timeout());
+        assert_eq!(long_result.unwrap(), "PONG");
+
+        redis::cmd("CLIENT")
+            .arg("PAUSE")
+            .arg(3000)
+            .arg("ALL")
+            .exec_async(&mut admin)
+            .await
+            .unwrap();
+        assert!(long.ping::<String>().await.unwrap_err().is_timeout());
+    }
 
     #[tokio::test]
     async fn processes_jobs_after_a_redis_poll_error() {

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Increased the default Redis/Valkey command-response timeout for background job queues from 500 milliseconds to 2 seconds to tolerate brief latency spikes. Override it with `REDIS_RESPONSE_TIMEOUT_MS`.
+
 ### Fixed
 
 - Restored the interactive OpenAPI reference on the documentation site by pinning a compatible Redoc release.
