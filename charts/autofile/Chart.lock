@@ -4,9 +4,9 @@ dependencies:
   version: 1.1.1
 - name: rustfs
   repository: https://charts.rustfs.com
-  version: 1.0.7
+  version: 1.1.0
 - name: clamav
   repository: https://wiremind.github.io/wiremind-helm-charts
   version: 3.7.3
-digest: sha256:73c405f4b8dbabb510a1950966aa00feafd0fb3014f4a84aabcfce1cf2a1db5b
-generated: "2026-12-13T16:45:37.123987-05:00"
+digest: sha256:4d9199e7907c6d10e9bedda3bc4138ab06f7a56cce0f3531bec3dd18d323f000
+generated: "2026-12-26T16:00:22.514841-05:00"
