@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Upgraded various API dependencies
+- Upgraded various UI dependencies
+- Upgraded rustfs helm chart dependencies
+
 ## [0.6.12] - 2026-12-14
 
 ### Changed
