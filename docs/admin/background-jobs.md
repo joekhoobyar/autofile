@@ -26,7 +26,7 @@ If post-upload enqueueing fails after a clean scan, the file is reset to `scan_e
 
 ## Operations
 
-If a worker exits unexpectedly, the API logs `Queue worker exited` with the queue, worker name, and result, then starts a replacement after five seconds. This is separate from retries of individual jobs.
+Each API pod normally uses four Valkey connections: one for enqueueing jobs and one for each of the three queue workers. If a worker exits unexpectedly, the API logs `Queue worker exited` with the queue, worker name, and result, then starts a replacement after five seconds using a fresh connection. This lets a worker recover even when the previous connection remains open but stops responding. This is separate from retries of individual jobs.
 
 If processing stalls, capture the API logs and check the queue before restarting. API readiness checks PostgreSQL only. Run these read-only commands against the same Valkey database as the API, substituting `medium` or `slow` as needed:
 

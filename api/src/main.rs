@@ -58,7 +58,8 @@ async fn main() {
 
     // Redis storage (queue) for background jobs.
     let redis_url = std::env::var("REDIS_URL").unwrap_or_else(|_| "redis://127.0.0.1:6379/".into());
-    let storages = create_storages(&redis_url, redis_response_timeout_from_env()).await;
+    let response_timeout = redis_response_timeout_from_env();
+    let storages = create_storages(&redis_url, response_timeout).await;
 
     // Get database URL from environment
     let database_url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set");
@@ -125,7 +126,12 @@ async fn main() {
         shutdown_signal().await;
         let _ = shutdown_tx.send(true);
     });
-    let worker_handle = tokio::spawn(run_workers(app_state.clone(), shutdown_rx.clone()));
+    let worker_handle = tokio::spawn(run_workers(
+        app_state.clone(),
+        shutdown_rx.clone(),
+        redis_url,
+        response_timeout,
+    ));
 
     // Configure CORS
     use axum::http::header;
