@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Upgraded Apalis and Apalis Redis to 1.5.0.
+- Workers can recover from stuck redis connections
 - Upgraded various API dependencies
 - Upgraded various UI dependencies
 - Upgraded rustfs helm chart dependencies
